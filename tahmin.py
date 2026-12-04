@@ -5,7 +5,6 @@ import os
 import glob
 import json
 import requests
-import subprocess
 import io
 from datetime import datetime
 
@@ -32,17 +31,20 @@ NESINE_HEADERS = {
 # ==========================================
 def nesine_tum_oranlari_coz(ham_metin):
     mac_listesi = []
-    if not ham_metin: return mac_listesi
+    if not ham_metin:
+        return mac_listesi
     try:
         veri = json.loads(ham_metin)
-    except:
+    except Exception:
         return mac_listesi
 
     events = veri.get("EA") or (veri.get("sg", {}).get("EA", [])) if isinstance(veri, dict) else veri
 
     for ev_obj in events:
-        if not isinstance(ev_obj, dict): continue
-        if ev_obj.get("TYPE", -1) != 1: continue # Sadece futbol maçları
+        if not isinstance(ev_obj, dict):
+            continue
+        if ev_obj.get("TYPE", -1) != 1:
+            continue
 
         ev = ev_obj.get("HN")
         dep = ev_obj.get("AN")
@@ -57,40 +59,45 @@ def nesine_tum_oranlari_coz(ham_metin):
         if ev and dep:
             ms1, msx, ms2, ust, alt, kg_var, kg_yok = 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0
             for m in ev_obj.get("MA", []):
-                if not isinstance(m, dict): continue
+                if not isinstance(m, dict):
+                    continue
                 mtid = m.get("MTID") or m.get("MT")
                 sov = float(str(m.get("SOV", 0.0)).replace(",", "."))
                 m_ad = str(m.get("MN") or m.get("N") or "").lower()
                 secimler = m.get("OCA", [])
-                
-                # 1: Maç Sonucu (1X2)
+
                 if mtid == 1 or (len(secimler) == 3 and sov == 0.0 and ms1 == 0.0 and "karşılıklı" not in m_ad):
                     for s in secimler:
-                        if not isinstance(s, dict): continue
+                        if not isinstance(s, dict):
+                            continue
                         no = s.get("NO") or s.get("N")
                         oran = float(str(s.get("O", 0)).replace(",", "."))
-                        if no == 1: ms1 = oran
-                        elif no == 2: msx = oran
-                        elif no == 3: ms2 = oran
+                        if no == 1:
+                            ms1 = oran
+                        elif no == 2:
+                            msx = oran
+                        elif no == 3:
+                            ms2 = oran
 
-                # 2.5 Alt / Üst (SOV değeri tam 2.50 olan pazar)
                 if sov == 2.50 and len(secimler) >= 2:
                     for s in secimler:
-                        if not isinstance(s, dict): continue
+                        if not isinstance(s, dict):
+                            continue
                         no = s.get("NO") or s.get("N")
                         oran = float(str(s.get("O", 0)).replace(",", "."))
-                        if no == 1: alt = oran
-                        elif no == 2: ust = oran
+                        if no == 1:
+                            alt = oran
+                        elif no == 2:
+                            ust = oran
 
-                # Karşılıklı Gol (KG Var / Yok)
                 if mtid == 38 or "karşılıklı" in m_ad or m_ad == "kg":
                     if len(secimler) == 2:
                         for s in secimler:
-                            if not isinstance(s, dict): continue
+                            if not isinstance(s, dict):
+                                continue
                             no = s.get("NO") or s.get("N")
                             secim_ad = str(s.get("ON") or s.get("N") or "").lower()
                             oran = float(str(s.get("O", 0)).replace(",", "."))
-                            
                             if no == 1 or "var" in secim_ad:
                                 kg_var = oran
                             elif no == 2 or "yok" in secim_ad:
@@ -100,11 +107,16 @@ def nesine_tum_oranlari_coz(ham_metin):
                 mac_listesi.append({
                     "tarih": f"{tarih} {saat}",
                     "mac": f"{ev} - {dep}",
-                    "ms1": ms1, "msx": msx, "ms2": ms2,
-                    "ust": ust, "alt": alt, 
-                    "kg_var": kg_var, "kg_yok": kg_yok
+                    "ms1": ms1,
+                    "msx": msx,
+                    "ms2": ms2,
+                    "ust": ust,
+                    "alt": alt,
+                    "kg_var": kg_var,
+                    "kg_yok": kg_yok,
                 })
     return mac_listesi
+
 
 def kuponu_metne_cevir(mac_listesi):
     metin = "=== NESİNE KOMBİNASYON ORAN ANALİZ RAPORU ===\n"
@@ -118,6 +130,70 @@ def kuponu_metne_cevir(mac_listesi):
         metin += "-" * 40 + "\n"
     return metin
 
+
+def karma_kuponlar_uret(mac_havuzu, kupon_adedi=10, kupon_basi_mac=5, sira_kriteri="2.5 Üst"):
+    if not mac_havuzu:
+        return []
+
+    df_pool = pd.DataFrame(mac_havuzu).copy()
+    for col in ["MS1", "MSX", "MS2", "2.5 Üst", "2.5 Alt", "KG Var", "KG Yok"]:
+        if col in df_pool.columns:
+            df_pool[col] = pd.to_numeric(df_pool[col], errors="coerce")
+
+    if sira_kriteri in df_pool.columns:
+        df_pool = df_pool.sort_values(by=[sira_kriteri, "Maç"], ascending=[True, True], na_position="last").reset_index(drop=True)
+    else:
+        df_pool = df_pool.reset_index(drop=True)
+
+    n = len(df_pool)
+    hedef_adet = min(kupon_basi_mac, n)
+    if hedef_adet == 0:
+        return []
+
+    asal_adimlar = [1, 3, 7, 11, 13, 17, 19, 23, 29, 31]
+    kuponlar = []
+
+    for c_idx in range(kupon_adedi):
+        step = asal_adimlar[c_idx % len(asal_adimlar)] % n
+        if step == 0:
+            step = 1
+        start = (c_idx * max(1, hedef_adet // 2 + 1)) % n
+
+        secilen_indeksler = []
+        gorulen = set()
+
+        for i in range(n * 2):
+            idx = (start + i * step) % n
+            if idx not in gorulen:
+                gorulen.add(idx)
+                secilen_indeksler.append(idx)
+            if len(secilen_indeksler) == hedef_adet:
+                break
+
+        c_df = df_pool.iloc[secilen_indeksler].reset_index(drop=True)
+        kuponlar.append(c_df)
+
+    return kuponlar
+
+
+def kupon_paketini_metne_cevir(kupon_listesi, paket_adi):
+    metin = f"=== ULTRASKOR PRO - {paket_adi.upper()} ===\n"
+    metin += f"Oluşturulma Tarihi: {datetime.now().strftime('%Y-%m-%d %H:%M')}\n"
+    metin += "=" * 50 + "\n\n"
+
+    for idx, c_df in enumerate(kupon_listesi, 1):
+        ort_ust = c_df["2.5 Üst"].mean() if "2.5 Üst" in c_df.columns and not c_df["2.5 Üst"].isna().all() else 0.0
+        metin += f"--- KUPON {idx} ({len(c_df)} Maç | Ort. 2.5 Üst: {ort_ust:.2f}) ---\n"
+        for m_idx, r in c_df.iterrows():
+            metin += (
+                f"{m_idx + 1:2d}. [{r.get('Tarih', '-')}] {r.get('Maç', '-')} | "
+                f"MS1: {r.get('MS1', '-')} | MS0: {r.get('MSX', '-')} | MS2: {r.get('MS2', '-')} | "
+                f"2.5 Üst: {r.get('2.5 Üst', '-')} | 2.5 Alt: {r.get('2.5 Alt', '-')}\n"
+            )
+        metin += "\n"
+    return metin
+
+
 # ==========================================
 # 2. ARAYÜZ VE MODÜLLER
 # ==========================================
@@ -128,7 +204,8 @@ mod_secimi = st.sidebar.radio(
     "Operasyon Modu Seçin:",
     [
         "📦 Bülten Arşivi & Oto-İndirici",
-        "📊 Kombinasyon Panoraması & Filtreleme"
+        "📊 Kombinasyon Panoraması & Filtreleme",
+        "🎲 10'lu Karma Kupon Fabrikası",
     ]
 )
 
@@ -165,9 +242,9 @@ if mod_secimi == "📦 Bülten Arşivi & Oto-İndirici":
 # --- MOD 2: KOMBİNASYON PANORAMASI & FİLTRELEME ---
 elif mod_secimi == "📊 Kombinasyon Panoraması & Filtreleme":
     st.title("📊 Nesine Çoklu Bülten & Detaylı Kombinasyon Filtreleme Merkezi")
-    st.markdown("""
-    Arşivden dilediğiniz bültenleri seçip ortak havuz oluşturun. Aşağıdan **istediğiniz oran seçeneklerini tek tek seçip (VE mantığıyla)** çapraz arama yapın!
-    """)
+    st.markdown(
+        "Arşivden dilediğiniz bültenleri seçip ortak havuz oluşturun. Aşağıdan **istediğiniz oran seçeneklerini tek tek seçip (VE mantığıyla)** çapraz arama yapın!"
+    )
 
     mevcut_arsivler = glob.glob(os.path.join(ARSIV_DIR, "*.json"))
 
@@ -207,7 +284,6 @@ elif mod_secimi == "📊 Kombinasyon Panoraması & Filtreleme":
                 with open(dosya, "r", encoding="utf-8") as f:
                     secilen_maclar_ham.extend(nesine_tum_oranlari_coz(f.read()))
 
-    # Mükerrer maçları temizleme (Deduplication)
     gorulen_maclar = set()
     benzersiz_maclar = []
     for m in secilen_maclar_ham:
@@ -222,42 +298,29 @@ elif mod_secimi == "📊 Kombinasyon Panoraması & Filtreleme":
     st.markdown("### 🎛️ Bağımsız Seçenekli Kombinasyon Filtre Paneli")
     st.markdown("İstediğiniz oran türünü ayrı ayrı işaretleyin. İşaretlenen tüm filtreler **birlikte (VE / AND)** aranacaktır.")
 
-    # 1. Satır: Maç Sonucu Seçenekleri (MS1, MSX, MS2)
-    st.markdown("#### 🏠 Maç Sonucu (1X2) Filtreleri")
-    c_ms1, c_msx, c_ms2 = st.columns(3)
-    with c_ms1:
-        f_ms1 = st.checkbox("MS 1 Filtrele", value=False)
-        ms1_min, ms1_max = st.slider("MS 1 Aralığı:", 1.01, 10.0, (1.30, 3.00), disabled=not f_ms1)
-    with c_msx:
-        f_msx = st.checkbox("MS X Filtrele", value=False)
-        msx_min, msx_max = st.slider("MS X Aralığı:", 2.00, 6.0, (2.80, 3.60), disabled=not f_msx)
-    with c_ms2:
-        f_ms2 = st.checkbox("MS 2 Filtrele", value=False)
-        ms2_min, ms2_max = st.slider("MS 2 Aralığı:", 1.01, 10.0, (1.50, 4.50), disabled=not f_ms2)
+    with st.expander("🏠 Maç Sonucu (1X2) Filtreleri", expanded=True):
+        f_ms1 = st.checkbox("MS 1 Filtrele", key="chk_ms1")
+        ms1_min, ms1_max = st.slider("MS 1 Aralığı:", 1.01, 10.0, (1.30, 3.00), disabled=not f_ms1, key="sld_ms1")
 
-    st.divider()
+        f_msx = st.checkbox("MS X Filtrele", key="chk_msx")
+        msx_min, msx_max = st.slider("MS X Aralığı:", 2.00, 6.0, (2.80, 3.60), disabled=not f_msx, key="sld_msx")
 
-    # 2. Satır: Gol Alt / Üst Seçenekleri (2.5 Üst, 2.5 Alt)
-    st.markdown("#### ⚽ Gol Alt / Üst Filtreleri")
-    c_ust, c_alt = st.columns(2)
-    with c_ust:
-        f_ust = st.checkbox("2.5 Üst Filtrele", value=False)
-        ust_min, ust_max = st.slider("2.5 Üst Aralığı:", 1.10, 5.0, (1.40, 2.30), disabled=not f_ust)
-    with c_alt:
-        f_alt = st.checkbox("2.5 Alt Filtrele", value=False)
-        alt_min, alt_max = st.slider("2.5 Alt Aralığı:", 1.10, 5.0, (1.40, 2.30), disabled=not f_alt)
+        f_ms2 = st.checkbox("MS 2 Filtrele", key="chk_ms2")
+        ms2_min, ms2_max = st.slider("MS 2 Aralığı:", 1.01, 10.0, (1.50, 4.50), disabled=not f_ms2, key="sld_ms2")
 
-    st.divider()
+    with st.expander("⚽ Gol Alt / Üst Filtreleri", expanded=True):
+        f_ust = st.checkbox("2.5 Üst Filtrele", key="chk_ust")
+        ust_min, ust_max = st.slider("2.5 Üst Aralığı:", 1.10, 5.0, (1.40, 2.30), disabled=not f_ust, key="sld_ust")
 
-    # 3. Satır: Karşılıklı Gol Seçenekleri (KG Var, KG Yok)
-    st.markdown("#### 🥅 Karşılıklı Gol (KG) Filtreleri")
-    c_kgv, c_kgy = st.columns(2)
-    with c_kgv:
-        f_kgv = st.checkbox("KG Var Filtrele", value=False)
-        kgv_min, kgv_max = st.slider("KG Var Aralığı:", 1.20, 3.5, (1.50, 2.10), disabled=not f_kgv)
-    with c_kgy:
-        f_kgy = st.checkbox("KG Yok Filtrele", value=False)
-        kgy_min, kgy_max = st.slider("KG Yok Aralığı:", 1.20, 3.5, (1.50, 2.10), disabled=not f_kgy)
+        f_alt = st.checkbox("2.5 Alt Filtrele", key="chk_alt")
+        alt_min, alt_max = st.slider("2.5 Alt Aralığı:", 1.10, 5.0, (1.40, 2.30), disabled=not f_alt, key="sld_alt")
+
+    with st.expander("🥅 Karşılıklı Gol (KG) Filtreleri", expanded=True):
+        f_kgv = st.checkbox("KG Var Filtrele", key="chk_kgv")
+        kgv_min, kgv_max = st.slider("KG Var Aralığı:", 1.20, 3.5, (1.50, 2.10), disabled=not f_kgv, key="sld_kgv")
+
+        f_kgy = st.checkbox("KG Yok Filtrele", key="chk_kgy")
+        kgy_min, kgy_max = st.slider("KG Yok Aralığı:", 1.20, 3.5, (1.50, 2.10), disabled=not f_kgy, key="sld_kgy")
 
     if st.button("🚀 Kombinasyon Filtresini Çalıştır ve Eşleşenleri Listele", use_container_width=True):
         if not benzersiz_maclar:
@@ -266,17 +329,20 @@ elif mod_secimi == "📊 Kombinasyon Panoraması & Filtreleme":
             filtrelenmis = []
             for m in benzersiz_maclar:
                 match_uyuyor = True
-
-                # Her bir seçeneği bağımsız ve kümülatif (VE) olarak test et
-                if f_ms1 and not (ms1_min <= m["ms1"] <= ms1_max): match_uyuyor = False
-                if f_msx and not (msx_min <= m["msx"] <= msx_max): match_uyuyor = False
-                if f_ms2 and not (ms2_min <= m["ms2"] <= ms2_max): match_uyuyor = False
-                
-                if f_ust and (m["ust"] == 0 or not (ust_min <= m["ust"] <= ust_max)): match_uyuyor = False
-                if f_alt and (m["alt"] == 0 or not (alt_min <= m["alt"] <= alt_max)): match_uyuyor = False
-                
-                if f_kgv and (m["kg_var"] == 0 or not (kgv_min <= m["kg_var"] <= kgv_max)): match_uyuyor = False
-                if f_kgy and (m["kg_yok"] == 0 or not (kgy_min <= m["kg_yok"] <= kgy_max)): match_uyuyor = False
+                if f_ms1 and not (ms1_min <= m["ms1"] <= ms1_max):
+                    match_uyuyor = False
+                if f_msx and not (msx_min <= m["msx"] <= msx_max):
+                    match_uyuyor = False
+                if f_ms2 and not (ms2_min <= m["ms2"] <= ms2_max):
+                    match_uyuyor = False
+                if f_ust and (m["ust"] == 0 or not (ust_min <= m["ust"] <= ust_max)):
+                    match_uyuyor = False
+                if f_alt and (m["alt"] == 0 or not (alt_min <= m["alt"] <= alt_max)):
+                    match_uyuyor = False
+                if f_kgv and (m["kg_var"] == 0 or not (kgv_min <= m["kg_var"] <= kgv_max)):
+                    match_uyuyor = False
+                if f_kgy and (m["kg_yok"] == 0 or not (kgy_min <= m["kg_yok"] <= kgy_max)):
+                    match_uyuyor = False
 
                 if match_uyuyor:
                     if m["ust"] > 0 and m["ust"] < 1.65:
@@ -306,11 +372,10 @@ elif mod_secimi == "📊 Kombinasyon Panoraması & Filtreleme":
                 st.success(f"🎯 Kombinasyon kriterlerinize uyan **{len(df_filt)}** maç bulundu!")
                 st.dataframe(df_filt, use_container_width=True, hide_index=True)
 
-                # Dışa Aktarma Butonları
                 st.divider()
                 st.subheader("📤 Filtrelenen Sonuçları Dışa Aktar")
                 txt_ciktisi = kuponu_metne_cevir(filtrelenmis)
-                
+
                 col_d1, col_d2 = st.columns(2)
                 with col_d1:
                     st.download_button(
@@ -322,8 +387,8 @@ elif mod_secimi == "📊 Kombinasyon Panoraması & Filtreleme":
                     )
                 with col_d2:
                     buffer = io.BytesIO()
-                    with pd.ExcelWriter(buffer, engine='xlsxwriter') as writer:
-                        df_filt.to_excel(writer, sheet_name='KombinasyonAnaliz', index=False)
+                    with pd.ExcelWriter(buffer, engine="xlsxwriter") as writer:
+                        df_filt.to_excel(writer, sheet_name="KombinasyonAnaliz", index=False)
                     st.download_button(
                         label="📊 Excel Olarak (.xlsx) İndir",
                         data=buffer.getvalue(),
@@ -333,7 +398,8 @@ elif mod_secimi == "📊 Kombinasyon Panoraması & Filtreleme":
                     )
             else:
                 st.warning("Seçtiğiniz kriterlerin tamamını aynı anda sağlayan maç bulunamadı. Kriterleri veya oran aralıklarını esnetebilirsiniz.")
-                # --- MOD 3: 10'LU KARMA KUPON FABRİKASI (5'Lİ / 10'LU / 20'Lİ) ---
+
+# --- MOD 3: 10'LU KARMA KUPON FABRİKASI (5'Lİ / 10'LU / 20'Lİ) ---
 elif mod_secimi == "🎲 10'lu Karma Kupon Fabrikası":
     st.title("🎲 10'lu Karma Kupon Fabrikası (5'li, 10'lu ve 20'li Kuponlar)")
     st.markdown(
@@ -366,7 +432,6 @@ elif mod_secimi == "🎲 10'lu Karma Kupon Fabrikası":
             with open(d, "r", encoding="utf-8") as f:
                 ham_havuz.extend(nesine_tum_oranlari_coz(f.read()))
 
-    # Mükerrer kayıtları temizle ve standart sütun yapısına getir
     gorulen = set()
     temiz_havuz = []
     for m in ham_havuz:
@@ -434,7 +499,6 @@ elif mod_secimi == "🎲 10'lu Karma Kupon Fabrikası":
                     goster_cols = [c for c in ["Tarih", "Maç", "MS1", "MSX", "MS2", "2.5 Üst", "2.5 Alt", "Piyasa Sinyali"] if c in c_df.columns]
                     st.dataframe(c_df[goster_cols], use_container_width=True, hide_index=True)
 
-            # Tek tıkla TXT ve Excel dışa aktarma
             st.divider()
             txt_paket = kupon_paketini_metne_cevir(uret_kuponlar, paket_basligi)
             birlesik_df = pd.concat(
