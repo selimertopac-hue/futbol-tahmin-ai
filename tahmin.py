@@ -333,3 +333,132 @@ elif mod_secimi == "📊 Kombinasyon Panoraması & Filtreleme":
                     )
             else:
                 st.warning("Seçtiğiniz kriterlerin tamamını aynı anda sağlayan maç bulunamadı. Kriterleri veya oran aralıklarını esnetebilirsiniz.")
+                # --- MOD 3: 10'LU KARMA KUPON FABRİKASI (5'Lİ / 10'LU / 20'Lİ) ---
+elif mod_secimi == "🎲 10'lu Karma Kupon Fabrikası":
+    st.title("🎲 10'lu Karma Kupon Fabrikası (5'li, 10'lu ve 20'li Kuponlar)")
+    st.markdown(
+        "Tarih sırasına bağlı kalmadan; **5'er maçlık 10 kupon**, **10'ar maçlık 10 kupon** ve "
+        "**20'şer maçlık 10 kupon** üretebilirsiniz. Maçlar kuponlar arasına karışık dağıtılır."
+    )
+
+    mevcut_arsivler = glob.glob(os.path.join(ARSIV_DIR, "*.json"))
+
+    kaynak_secimi = st.radio(
+        "Kupon havuzu için bülten kaynağı seçin:",
+        [
+            "Aktif Bellekteki / Yüklenen Tek Bülten",
+            "Arşivden Çoklu Bülten Seç (Karma Havuz)",
+            "Tüm Arşivdeki Bültenleri Birleştir"
+        ]
+    )
+
+    ham_havuz = []
+    if kaynak_secimi == "Aktif Bellekteki / Yüklenen Tek Bülten":
+        ham_havuz = nesine_tum_oranlari_coz(st.session_state.get("nesine_json_hafiza", ""))
+    elif kaynak_secimi == "Arşivden Çoklu Bülten Seç (Karma Havuz)":
+        if mevcut_arsivler:
+            secili_arsivler = st.multiselect("Bültenleri seçin:", sorted(mevcut_arsivler, reverse=True))
+            for d in secili_arsivler:
+                with open(d, "r", encoding="utf-8") as f:
+                    ham_havuz.extend(nesine_tum_oranlari_coz(f.read()))
+    elif kaynak_secimi == "Tüm Arşivdeki Bültenleri Birleştir":
+        for d in mevcut_arsivler:
+            with open(d, "r", encoding="utf-8") as f:
+                ham_havuz.extend(nesine_tum_oranlari_coz(f.read()))
+
+    # Mükerrer kayıtları temizle ve standart sütun yapısına getir
+    gorulen = set()
+    temiz_havuz = []
+    for m in ham_havuz:
+        anahtar = (m["mac"], m["ms1"], m["msx"], m["ms2"], m["ust"])
+        if anahtar not in gorulen:
+            gorulen.add(anahtar)
+            if m["ust"] > 0 and m["ust"] < 1.65:
+                sinyal = "🔥 Piyasa Beklentisi: YÜKSEK ÜST"
+            elif m["ms1"] > 1.0 and m["ms1"] < 1.55:
+                sinyal = "🏠 Piyasa Beklentisi: NET FAVORİ (MS1)"
+            elif m["ms2"] > 1.0 and m["ms2"] < 1.85:
+                sinyal = "✈️ Piyasa Beklentisi: DEPLASMAN FAVORİ"
+            else:
+                sinyal = "⚖️ Denge / Sürpriz Oran Seti"
+
+            temiz_havuz.append({
+                "Tarih": m["tarih"],
+                "Maç": m["mac"],
+                "MS1": m["ms1"],
+                "MSX": m["msx"],
+                "MS2": m["ms2"],
+                "2.5 Üst": m["ust"],
+                "2.5 Alt": m["alt"] if m["alt"] > 0 else np.nan,
+                "KG Var": m["kg_var"] if m["kg_var"] > 0 else np.nan,
+                "KG Yok": m["kg_yok"] if m["kg_yok"] > 0 else np.nan,
+                "Piyasa Sinyali": sinyal
+            })
+
+    st.markdown(f"📊 **Havuzdaki Benzersiz Maç Sayısı:** `{len(temiz_havuz)}`")
+
+    col_k1, col_k2, col_k3 = st.columns(3)
+    with col_k1:
+        sadece_yuksek_ust = st.checkbox("🔥 Sadece YÜKSEK ÜST sinyalli maçlar", value=True)
+    with col_k2:
+        paket_boyutu = st.selectbox("📦 Kupon Başına Maç Sayısı:", [5, 10, 20], index=0)
+    with col_k3:
+        sira_secimi = st.selectbox("📉 Sıralama Önceliği:", ["2.5 Üst", "MS1", "MS2"])
+
+    if st.button("🚀 10 Adet Karma Kupon Üret", use_container_width=True):
+        calisma_havuzu = temiz_havuz
+        if sadece_yuksek_ust:
+            calisma_havuzu = [x for x in temiz_havuz if "YÜKSEK ÜST" in str(x.get("Piyasa Sinyali", ""))]
+
+        if not calisma_havuzu:
+            st.warning("⚠️ Seçilen kriterlere uygun maç bulunamadı. 'Sadece YÜKSEK ÜST' filtresini kapatıp tekrar deneyebilirsiniz.")
+        else:
+            if len(calisma_havuzu) < paket_boyutu:
+                st.info(
+                    f"ℹ️ Havuzda **{len(calisma_havuzu)}** maç var; her kupona en fazla **{len(calisma_havuzu)}** benzersiz maç yerleştirilecek."
+                )
+
+            uret_kuponlar = karma_kuponlar_uret(
+                calisma_havuzu,
+                kupon_adedi=10,
+                kupon_basi_mac=paket_boyutu,
+                sira_kriteri=sira_secimi
+            )
+
+            paket_basligi = f"{paket_boyutu}'şer Maçlık 10 Karma Kupon"
+            st.success(f"✅ **{paket_basligi}** hazırlandı!")
+
+            for idx, c_df in enumerate(uret_kuponlar, 1):
+                ort_ust = c_df["2.5 Üst"].mean() if "2.5 Üst" in c_df.columns and not c_df["2.5 Üst"].isna().all() else 0.0
+                with st.expander(f"🎟️ Kupon {idx} ({len(c_df)} Maç | Ort. 2.5 Üst: {ort_ust:.2f})", expanded=(idx <= 3)):
+                    goster_cols = [c for c in ["Tarih", "Maç", "MS1", "MSX", "MS2", "2.5 Üst", "2.5 Alt", "Piyasa Sinyali"] if c in c_df.columns]
+                    st.dataframe(c_df[goster_cols], use_container_width=True, hide_index=True)
+
+            # Tek tıkla TXT ve Excel dışa aktarma
+            st.divider()
+            txt_paket = kupon_paketini_metne_cevir(uret_kuponlar, paket_basligi)
+            birlesik_df = pd.concat(
+                [c_df.assign(Kupon_No=f"Kupon {i}") for i, c_df in enumerate(uret_kuponlar, 1)],
+                ignore_index=True
+            )
+
+            col_e1, col_e2 = st.columns(2)
+            with col_e1:
+                st.download_button(
+                    label=f"📄 {paket_boyutu}'li 10 Kuponu (.txt) İndir",
+                    data=txt_paket,
+                    file_name=f"karma_kupon_{paket_boyutu}li_10adet.txt",
+                    mime="text/plain",
+                    use_container_width=True
+                )
+            with col_e2:
+                excel_buf = io.BytesIO()
+                with pd.ExcelWriter(excel_buf, engine="xlsxwriter") as writer:
+                    birlesik_df.to_excel(writer, sheet_name="KarmaKuponlar", index=False)
+                st.download_button(
+                    label=f"📊 {paket_boyutu}'li 10 Kuponu (.xlsx) İndir",
+                    data=excel_buf.getvalue(),
+                    file_name=f"karma_kupon_{paket_boyutu}li_10adet.xlsx",
+                    mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    use_container_width=True
+                )
