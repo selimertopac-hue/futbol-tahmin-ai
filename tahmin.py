@@ -188,7 +188,8 @@ def kupon_paketini_metne_cevir(kupon_listesi, paket_adi):
             metin += (
                 f"{m_idx + 1:2d}. [{r.get('Tarih', '-')}] {r.get('Maç', '-')} | "
                 f"MS1: {r.get('MS1', '-')} | MS0: {r.get('MSX', '-')} | MS2: {r.get('MS2', '-')} | "
-                f"2.5 Üst: {r.get('2.5 Üst', '-')} | 2.5 Alt: {r.get('2.5 Alt', '-')}\n"
+                f"2.5 Üst: {r.get('2.5 Üst', '-')} | 2.5 Alt: {r.get('2.5 Alt', '-')} | "
+                f"KG Var: {r.get('KG Var', '-')} | KG Yok: {r.get('KG Yok', '-')}\n"
             )
         metin += "\n"
     return metin
@@ -399,12 +400,12 @@ elif mod_secimi == "📊 Kombinasyon Panoraması & Filtreleme":
             else:
                 st.warning("Seçtiğiniz kriterlerin tamamını aynı anda sağlayan maç bulunamadı. Kriterleri veya oran aralıklarını esnetebilirsiniz.")
 
-# --- MOD 3: 10'LU KARMA KUPON FABRİKASI (5'Lİ / 10'LU / 20'Lİ) ---
+# --- MOD 3: 10'LU KARMA KUPON FABRİKASI (GELİŞMİŞ SİNYAL & ORAN FİLTRELİ) ---
 elif mod_secimi == "🎲 10'lu Karma Kupon Fabrikası":
-    st.title("🎲 10'lu Karma Kupon Fabrikası (5'li, 10'lu ve 20'li Kuponlar)")
+    st.title("🎲 10'lu Karma Kupon Fabrikası (Sinyal Seviyesi & Çoklu Oran Filtreli)")
     st.markdown(
-        "Tarih sırasına bağlı kalmadan; **5'er maçlık 10 kupon**, **10'ar maçlık 10 kupon** ve "
-        "**20'şer maçlık 10 kupon** üretebilirsiniz. Maçlar kuponlar arasına karışık dağıtılır."
+        "Üst sinyal seviyesini (**Yüksek / Orta / Düşük Üst**) seçip sınırlarını belirleyin, "
+        "ardından **MS1, MSX, MS2, 2.5 Üst, 2.5 Alt, KG Var, KG Yok** aralıklarını daraltarak **10 adet karma kupon** üretin."
     )
 
     mevcut_arsivler = glob.glob(os.path.join(ARSIV_DIR, "*.json"))
@@ -415,7 +416,8 @@ elif mod_secimi == "🎲 10'lu Karma Kupon Fabrikası":
             "Aktif Bellekteki / Yüklenen Tek Bülten",
             "Arşivden Çoklu Bülten Seç (Karma Havuz)",
             "Tüm Arşivdeki Bültenleri Birleştir"
-        ]
+        ],
+        key="fab_kaynak"
     )
 
     ham_havuz = []
@@ -423,7 +425,7 @@ elif mod_secimi == "🎲 10'lu Karma Kupon Fabrikası":
         ham_havuz = nesine_tum_oranlari_coz(st.session_state.get("nesine_json_hafiza", ""))
     elif kaynak_secimi == "Arşivden Çoklu Bülten Seç (Karma Havuz)":
         if mevcut_arsivler:
-            secili_arsivler = st.multiselect("Bültenleri seçin:", sorted(mevcut_arsivler, reverse=True))
+            secili_arsivler = st.multiselect("Bültenleri seçin:", sorted(mevcut_arsivler, reverse=True), key="fab_arsiv_multi")
             for d in secili_arsivler:
                 with open(d, "r", encoding="utf-8") as f:
                     ham_havuz.extend(nesine_tum_oranlari_coz(f.read()))
@@ -432,20 +434,57 @@ elif mod_secimi == "🎲 10'lu Karma Kupon Fabrikası":
             with open(d, "r", encoding="utf-8") as f:
                 ham_havuz.extend(nesine_tum_oranlari_coz(f.read()))
 
+    # 1. Üst Sinyal Seviyesi ve Sınır Ayarları
+    st.divider()
+    st.subheader("🎯 1. Üst Sinyal Seviyesi ve Oran Sınırları")
+
+    col_s1, col_s2 = st.columns(2)
+    with col_s1:
+        yuksek_ust_sinir = st.number_input(
+            "🔥 Yüksek Üst Üst Sınırı (2.5 Üst < bu değer):",
+            min_value=1.10, max_value=3.00, value=1.65, step=0.05, key="fab_yuksek_sinir"
+        )
+    with col_s2:
+        orta_ust_sinir = st.number_input(
+            "⚡ Orta Üst Üst Sınırı (Yüksek Üst sınırı ile bu değer arası):",
+            min_value=1.20, max_value=4.00, value=1.95, step=0.05, key="fab_orta_sinir"
+        )
+
+    if orta_ust_sinir <= yuksek_ust_sinir:
+        st.warning("⚠️ Orta Üst sınırı, Yüksek Üst sınırından büyük olmalıdır.")
+
+    ust_sinyal_secimi = st.radio(
+        "Hangi üst sinyalli maçlar havuza alınsın?",
+        [
+            "🌐 Tümü (Sinyal Sınırı Yok)",
+            "🔥 Yüksek Üst Sinyalli Maçlar",
+            "⚡ Orta Üst Sinyalli Maçlar",
+            "❄️ Düşük Üst Sinyalli Maçlar",
+        ],
+        horizontal=True,
+        key="fab_ust_sinyal_btn"
+    )
+
+    # Mükerrer kayıtları temizle ve dinamik sınırlara göre sinyal etiketle
     gorulen = set()
     temiz_havuz = []
     for m in ham_havuz:
         anahtar = (m["mac"], m["ms1"], m["msx"], m["ms2"], m["ust"])
         if anahtar not in gorulen:
             gorulen.add(anahtar)
-            if m["ust"] > 0 and m["ust"] < 1.65:
-                sinyal = "🔥 Piyasa Beklentisi: YÜKSEK ÜST"
-            elif m["ms1"] > 1.0 and m["ms1"] < 1.55:
-                sinyal = "🏠 Piyasa Beklentisi: NET FAVORİ (MS1)"
-            elif m["ms2"] > 1.0 and m["ms2"] < 1.85:
-                sinyal = "✈️ Piyasa Beklentisi: DEPLASMAN FAVORİ"
+            ust_val = m["ust"]
+            if ust_val > 0 and ust_val < yuksek_ust_sinir:
+                ust_kategori = "Yüksek Üst"
+                sinyal = f"🔥 Yüksek Üst (< {yuksek_ust_sinir:.2f})"
+            elif ust_val >= yuksek_ust_sinir and ust_val < orta_ust_sinir:
+                ust_kategori = "Orta Üst"
+                sinyal = f"⚡ Orta Üst ({yuksek_ust_sinir:.2f} - {orta_ust_sinir:.2f})"
+            elif ust_val >= orta_ust_sinir:
+                ust_kategori = "Düşük Üst"
+                sinyal = f"❄️ Düşük Üst (>= {orta_ust_sinir:.2f})"
             else:
-                sinyal = "⚖️ Denge / Sürpriz Oran Seti"
+                ust_kategori = "Belirsiz"
+                sinyal = "⚪ 2.5 Üst Oranı Yok"
 
             temiz_havuz.append({
                 "Tarih": m["tarih"],
@@ -457,26 +496,91 @@ elif mod_secimi == "🎲 10'lu Karma Kupon Fabrikası":
                 "2.5 Alt": m["alt"] if m["alt"] > 0 else np.nan,
                 "KG Var": m["kg_var"] if m["kg_var"] > 0 else np.nan,
                 "KG Yok": m["kg_yok"] if m["kg_yok"] > 0 else np.nan,
+                "Üst Kategori": ust_kategori,
                 "Piyasa Sinyali": sinyal
             })
 
-    st.markdown(f"📊 **Havuzdaki Benzersiz Maç Sayısı:** `{len(temiz_havuz)}`")
+    # 2. Detaylı Oran Aralıkları (MS1, MSX, MS2, 2.5 Üst, 2.5 Alt, KG Var, KG Yok)
+    st.subheader("🎛️ 2. Detaylı Oran Filtreleri (İsteğe Bağlı)")
+    st.caption("Kutucuğunu işaretlediğiniz her oran türü kendi aralığıyla havuza VE (AND) mantığıyla uygulanır.")
 
+    with st.expander("🏠 Maç Sonucu (MS1 / MSX / MS2) Sınırları", expanded=False):
+        fab_f_ms1 = st.checkbox("MS 1 Filtrele", key="fab_chk_ms1")
+        if fab_f_ms1:
+            fab_ms1_min, fab_ms1_max = st.slider("MS 1 Oran Aralığı:", 1.01, 15.0, (1.20, 3.00), key="fab_sld_ms1")
+
+        fab_f_msx = st.checkbox("MS X Filtrele", key="fab_chk_msx")
+        if fab_f_msx:
+            fab_msx_min, fab_msx_max = st.slider("MS X Oran Aralığı:", 2.00, 8.0, (2.75, 3.60), key="fab_sld_msx")
+
+        fab_f_ms2 = st.checkbox("MS 2 Filtrele", key="fab_chk_ms2")
+        if fab_f_ms2:
+            fab_ms2_min, fab_ms2_max = st.slider("MS 2 Oran Aralığı:", 1.01, 15.0, (1.30, 4.50), key="fab_sld_ms2")
+
+    with st.expander("⚽ Gol Alt / Üst (2.5 Üst / 2.5 Alt) Sınırları", expanded=False):
+        fab_f_ust = st.checkbox("2.5 Üst Özel Aralık Filtrele", key="fab_chk_ust")
+        if fab_f_ust:
+            fab_ust_min, fab_ust_max = st.slider("2.5 Üst Oran Aralığı:", 1.05, 5.0, (1.25, 2.10), key="fab_sld_ust")
+
+        fab_f_alt = st.checkbox("2.5 Alt Özel Aralık Filtrele", key="fab_chk_alt")
+        if fab_f_alt:
+            fab_alt_min, fab_alt_max = st.slider("2.5 Alt Oran Aralığı:", 1.05, 5.0, (1.30, 2.30), key="fab_sld_alt")
+
+    with st.expander("🥅 Karşılıklı Gol (KG Var / KG Yok) Sınırları", expanded=False):
+        fab_f_kgv = st.checkbox("KG Var Filtrele", key="fab_chk_kgv")
+        if fab_f_kgv:
+            fab_kgv_min, fab_kgv_max = st.slider("KG Var Oran Aralığı:", 1.10, 4.0, (1.35, 2.00), key="fab_sld_kgv")
+
+        fab_f_kgy = st.checkbox("KG Yok Filtrele", key="fab_chk_kgy")
+        if fab_f_kgy:
+            fab_kgy_min, fab_kgy_max = st.slider("KG Yok Oran Aralığı:", 1.10, 4.0, (1.40, 2.20), key="fab_sld_kgy")
+
+    # Tüm aktif filtreleri canlı uygula
+    calisma_havuzu = []
+    for item in temiz_havuz:
+        if ust_sinyal_secimi == "🔥 Yüksek Üst Sinyalli Maçlar" and item["Üst Kategori"] != "Yüksek Üst":
+            continue
+        if ust_sinyal_secimi == "⚡ Orta Üst Sinyalli Maçlar" and item["Üst Kategori"] != "Orta Üst":
+            continue
+        if ust_sinyal_secimi == "❄️ Düşük Üst Sinyalli Maçlar" and item["Üst Kategori"] != "Düşük Üst":
+            continue
+
+        if fab_f_ms1 and not (fab_ms1_min <= item["MS1"] <= fab_ms1_max):
+            continue
+        if fab_f_msx and not (fab_msx_min <= item["MSX"] <= fab_msx_max):
+            continue
+        if fab_f_ms2 and not (fab_ms2_min <= item["MS2"] <= fab_ms2_max):
+            continue
+
+        if fab_f_ust and (pd.isna(item["2.5 Üst"]) or item["2.5 Üst"] <= 0 or not (fab_ust_min <= item["2.5 Üst"] <= fab_ust_max)):
+            continue
+        if fab_f_alt and (pd.isna(item["2.5 Alt"]) or item["2.5 Alt"] <= 0 or not (fab_alt_min <= item["2.5 Alt"] <= fab_alt_max)):
+            continue
+
+        if fab_f_kgv and (pd.isna(item["KG Var"]) or item["KG Var"] <= 0 or not (fab_kgv_min <= item["KG Var"] <= fab_kgv_max)):
+            continue
+        if fab_f_kgy and (pd.isna(item["KG Yok"]) or item["KG Yok"] <= 0 or not (fab_kgy_min <= item["KG Yok"] <= fab_kgy_max)):
+            continue
+
+        calisma_havuzu.append(item)
+
+    st.info(
+        f"📊 Toplam Benzersiz Maç: **{len(temiz_havuz)}**  |  🎯 Seçili Sinyal ve Oran Sınırlarına Uyan Havuz: **{len(calisma_havuzu)}** maç"
+    )
+
+    # 3. Kupon Paket Ayarları
+    st.subheader("📦 3. Kupon Paket Ayarları")
     col_k1, col_k2, col_k3 = st.columns(3)
     with col_k1:
-        sadece_yuksek_ust = st.checkbox("🔥 Sadece YÜKSEK ÜST sinyalli maçlar", value=True)
+        kupon_sayisi = st.number_input("🎟️ Üretilecek Kupon Sayısı:", min_value=1, max_value=30, value=10, step=1, key="fab_kupon_adet")
     with col_k2:
-        paket_boyutu = st.selectbox("📦 Kupon Başına Maç Sayısı:", [5, 10, 20], index=0)
+        paket_boyutu = st.selectbox("📋 Kupon Başına Maç Sayısı:", [5, 10, 15, 20], index=0, key="fab_paket_boyut")
     with col_k3:
-        sira_secimi = st.selectbox("📉 Sıralama Önceliği:", ["2.5 Üst", "MS1", "MS2"])
+        sira_secimi = st.selectbox("📉 Sıralama Önceliği:", ["2.5 Üst", "2.5 Alt", "MS1", "MSX", "MS2", "KG Var", "KG Yok"], key="fab_sira")
 
-    if st.button("🚀 10 Adet Karma Kupon Üret", use_container_width=True):
-        calisma_havuzu = temiz_havuz
-        if sadece_yuksek_ust:
-            calisma_havuzu = [x for x in temiz_havuz if "YÜKSEK ÜST" in str(x.get("Piyasa Sinyali", ""))]
-
+    if st.button("🚀 Karma Kuponları Üret", use_container_width=True, key="fab_uret_btn"):
         if not calisma_havuzu:
-            st.warning("⚠️ Seçilen kriterlere uygun maç bulunamadı. 'Sadece YÜKSEK ÜST' filtresini kapatıp tekrar deneyebilirsiniz.")
+            st.warning("⚠️ Seçilen sinyal ve oran sınırlarına uyan maç bulunamadı. Sınırları esneterek tekrar deneyebilirsiniz.")
         else:
             if len(calisma_havuzu) < paket_boyutu:
                 st.info(
@@ -485,18 +589,22 @@ elif mod_secimi == "🎲 10'lu Karma Kupon Fabrikası":
 
             uret_kuponlar = karma_kuponlar_uret(
                 calisma_havuzu,
-                kupon_adedi=10,
-                kupon_basi_mac=paket_boyutu,
+                kupon_adedi=int(kupon_sayisi),
+                kupon_basi_mac=int(paket_boyutu),
                 sira_kriteri=sira_secimi
             )
 
-            paket_basligi = f"{paket_boyutu}'şer Maçlık 10 Karma Kupon"
+            paket_basligi = f"{paket_boyutu}'şer Maçlık {int(kupon_sayisi)} Karma Kupon ({ust_sinyal_secimi})"
             st.success(f"✅ **{paket_basligi}** hazırlandı!")
+
+            goster_cols = [
+                c for c in ["Tarih", "Maç", "MS1", "MSX", "MS2", "2.5 Üst", "2.5 Alt", "KG Var", "KG Yok", "Piyasa Sinyali"]
+                if c in uret_kuponlar[0].columns
+            ]
 
             for idx, c_df in enumerate(uret_kuponlar, 1):
                 ort_ust = c_df["2.5 Üst"].mean() if "2.5 Üst" in c_df.columns and not c_df["2.5 Üst"].isna().all() else 0.0
                 with st.expander(f"🎟️ Kupon {idx} ({len(c_df)} Maç | Ort. 2.5 Üst: {ort_ust:.2f})", expanded=(idx <= 3)):
-                    goster_cols = [c for c in ["Tarih", "Maç", "MS1", "MSX", "MS2", "2.5 Üst", "2.5 Alt", "Piyasa Sinyali"] if c in c_df.columns]
                     st.dataframe(c_df[goster_cols], use_container_width=True, hide_index=True)
 
             st.divider()
@@ -509,20 +617,22 @@ elif mod_secimi == "🎲 10'lu Karma Kupon Fabrikası":
             col_e1, col_e2 = st.columns(2)
             with col_e1:
                 st.download_button(
-                    label=f"📄 {paket_boyutu}'li 10 Kuponu (.txt) İndir",
+                    label=f"📄 {paket_boyutu}'li {int(kupon_sayisi)} Kuponu (.txt) İndir",
                     data=txt_paket,
-                    file_name=f"karma_kupon_{paket_boyutu}li_10adet.txt",
+                    file_name=f"karma_kupon_{paket_boyutu}li_{int(kupon_sayisi)}adet.txt",
                     mime="text/plain",
-                    use_container_width=True
+                    use_container_width=True,
+                    key="fab_dl_txt"
                 )
             with col_e2:
                 excel_buf = io.BytesIO()
                 with pd.ExcelWriter(excel_buf, engine="xlsxwriter") as writer:
                     birlesik_df.to_excel(writer, sheet_name="KarmaKuponlar", index=False)
                 st.download_button(
-                    label=f"📊 {paket_boyutu}'li 10 Kuponu (.xlsx) İndir",
+                    label=f"📊 {paket_boyutu}'li {int(kupon_sayisi)} Kuponu (.xlsx) İndir",
                     data=excel_buf.getvalue(),
-                    file_name=f"karma_kupon_{paket_boyutu}li_10adet.xlsx",
+                    file_name=f"karma_kupon_{paket_boyutu}li_{int(kupon_sayisi)}adet.xlsx",
                     mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                    use_container_width=True
+                    use_container_width=True,
+                    key="fab_dl_xlsx"
                 )
