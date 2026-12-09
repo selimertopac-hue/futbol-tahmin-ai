@@ -636,3 +636,90 @@ elif mod_secimi == "🎲 10'lu Karma Kupon Fabrikası":
                     use_container_width=True,
                     key="fab_dl_xlsx"
                 )
+import re
+
+def mac_adi_normalize(ad):
+    s = str(ad).lower().strip()
+    s = re.sub(r"\b(fc|cf|sc|ac|fk|nk|ud|cd|sd|u23|u21|u19|b)\b", " ", s)
+    s = re.sub(r"\s*-\s*", " - ", s)
+    s = re.sub(r"[^a-z0-9çğıöşü\s-]", "", s)
+    s = re.sub(r"\s+", " ", s)
+    return s.strip()
+
+
+def skor_satirlarini_coz(ham_skor_metni):
+    sonuclar = {}
+    if not ham_skor_metni:
+        return sonuclar
+    for satir in ham_skor_metni.splitlines():
+        satir = satir.strip()
+        if not satir:
+            continue
+        m = re.search(r"(.+?)\s+(\d+)\s*[-:]\s*(\d+)\s*$", satir)
+        if m:
+            ev_gol = int(m.group(2))
+            dep_gol = int(m.group(3))
+            anahtar = mac_adi_normalize(m.group(1).strip().rstrip(":-"))
+            sonuclar[anahtar] = {
+                "skor": f"{ev_gol}-{dep_gol}",
+                "toplam_gol": ev_gol + dep_gol,
+                "2.5_sonuc": "ÜST" if (ev_gol + dep_gol) > 2 else "ALT",
+                "kg_sonuc": "VAR" if (ev_gol > 0 and dep_gol > 0) else "YOK",
+            }
+    return sonuclar
+
+
+def api_mac_sonuclarini_cek(saglayici, api_key, tarih_str):
+    """
+    tarih_str: 'YYYY-MM-DD' formatında tarih
+    Dönen sözlük anahtarı: normalize edilmiş 'ev - dep'
+    """
+    sonuclar = {}
+    if not api_key:
+        return sonuclar
+
+    if saglayici == "football-data.org (v4)":
+        url = f"https://api.football-data.org/v4/matches?dateFrom={tarih_str}&dateTo={tarih_str}"
+        headers = {"X-Auth-Token": api_key.strip()}
+        resp = requests.get(url, headers=headers, timeout=15)
+        resp.raise_for_status()
+        data = resp.json()
+        for m in data.get("matches", []):
+            status = m.get("status", "")
+            ft = (m.get("score") or {}).get("fullTime") or {}
+            ev_gol = ft.get("home")
+            dep_gol = ft.get("away")
+            if status in ("FINISHED", "AWARDED") and ev_gol is not None and dep_gol is not None:
+                ev = (m.get("homeTeam") or {}).get("name", "")
+                dep = (m.get("awayTeam") or {}).get("name", "")
+                key = mac_adi_normalize(f"{ev} - {dep}")
+                sonuclar[key] = {
+                    "skor": f"{int(ev_gol)}-{int(dep_gol)}",
+                    "toplam_gol": int(ev_gol) + int(dep_gol),
+                    "2.5_sonuc": "ÜST" if (int(ev_gol) + int(dep_gol)) > 2 else "ALT",
+                    "kg_sonuc": "VAR" if (int(ev_gol) > 0 and int(dep_gol) > 0) else "YOK",
+                }
+
+    elif saglayici == "API-Football (v3)":
+        url = f"https://v3.football.api-sports.io/fixtures?date={tarih_str}"
+        headers = {"ca7daa2cfcc7e961d66ba734bd2080d6": api_key.strip()}
+        resp = requests.get(url, headers=headers, timeout=15)
+        resp.raise_for_status()
+        data = resp.json()
+        for item in data.get("response", []):
+            fixture_st = ((item.get("fixture") or {}).get("status") or {}).get("short", "")
+            goals = item.get("goals") or {}
+            ev_gol = goals.get("home")
+            dep_gol = goals.get("away")
+            if fixture_st in ("FT", "AET", "PEN") and ev_gol is not None and dep_gol is not None:
+                ev = ((item.get("teams") or {}).get("home") or {}).get("name", "")
+                dep = ((item.get("teams") or {}).get("away") or {}).get("name", "")
+                key = mac_adi_normalize(f"{ev} - {dep}")
+                sonuclar[key] = {
+                    "skor": f"{int(ev_gol)}-{int(dep_gol)}",
+                    "toplam_gol": int(ev_gol) + int(dep_gol),
+                    "2.5_sonuc": "ÜST" if (int(ev_gol) + int(dep_gol)) > 2 else "ALT",
+                    "kg_sonuc": "VAR" if (int(ev_gol) > 0 and int(dep_gol) > 0) else "YOK",
+                }
+
+    return sonuclar
